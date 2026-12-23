@@ -291,6 +291,17 @@ function render() {
   drawChart();
 }
 
+// Har process me ye columns chhupe rehte hain
+const HIDE = {
+  Rumbling: /^shift$|^who will do/,
+  Packing: /man ?power|^actual man/
+};
+// "Extrusion 136", "Necking 182" jaisa column kis process ka hai (-1 = aisa column nahi)
+function ownStage(name) {
+  const m = name.match(/^(ext|nec|thr|tes|was|pac)[a-z]*\s*[-\/]?\s*(136|182)$/);
+  return m ? ["ext","nec","thr","tes","was","pac"].indexOf(m[1]) + 1 : -1;
+}
+
 // Har process ke columns "SLUG A" se "SLUG G" header ke beech hote hain
 function detail() {
   const h = heads[plot].map(norm);
@@ -298,7 +309,12 @@ function detail() {
   const from = starts[stage], after = h.findIndex((x, i) => i > from && x.includes("aluminium can"));
   const to = starts[stage + 1] ?? (after > 0 ? after : h.length);
   const vi = h.indexOf("vendor");
-  const cols = [...Array(to - from).keys()].map(i => from + i).filter(i => h[i] && i !== vi && !h[i].includes("extrusion / planned"));
+  const hide = HIDE[STAGES[stage]];
+  const cols = [
+    // is process wala "... 136 / 182" column, sheet me chahe pichhle process ke paas ho
+    ...h.map((x, i) => ownStage(x) === stage ? i : -1).filter(i => i >= 0),
+    ...[...Array(to - from).keys()].map(i => from + i).filter(i => h[i] && i !== vi && ownStage(h[i]) < 0 && !h[i].includes("extrusion / planned") && !hide?.test(h[i]))
+  ];
   const q = norm($("q").value);
   const rows = shown.filter(r => norm(r.v + " " + r.s).includes(q));
   $("det").innerHTML = from === undefined ? "Is process ke columns sheet me nahi mile." :
