@@ -37,6 +37,8 @@ body[data-p="182"] input{background:#d9ead3}
 #kpi{grid-template-columns:repeat(6,minmax(130px,1fr))}
 .t.lg b{background:#b6d7a8;color:#111}
 .w{overflow-x:auto}
+.nav{margin:0 0 12px}
+.cv.big{height:420px}
 footer{max-width:1280px;margin:24px auto 0;color:var(--mu);font-size:12px}
 </style>
 </head>
@@ -56,11 +58,24 @@ footer{max-width:1280px;margin:24px auto 0;color:var(--mu);font-size:12px}
 <main>
   <p id="msg" role="status"></p>
   <div id="app" hidden>
+    <div class="f nav">
+      <button data-view="data" class="on">📋 Data</button>
+      <button data-view="charts">📊 Charts</button>
+    </div>
     <div class="w"><div class="g" id="kpi"></div><div class="g" id="kpi2" style="margin-top:10px"></div></div>
-    <div class="c"><h2>Date-wise production (kg)</h2><div class="cv"><canvas id="c1"></canvas></div></div>
-    <div class="c"><h2>Date-wise rejection (kg)</h2><div class="cv"><canvas id="c2"></canvas></div></div>
+    <div id="v-charts" hidden>
+      <div class="c">
+        <div class="f" id="kinds" style="margin-bottom:10px"></div>
+        <div class="f" id="types" style="margin-bottom:10px"></div>
+        <h2 id="ctitle"></h2>
+        <p id="cnote" style="color:var(--mu);margin:0 0 8px"></p>
+        <div class="s" style="max-height:640px"><div class="cv big" id="cbox"><canvas id="c1"></canvas></div></div>
+      </div>
+    </div>
+    <div id="v-data">
     <div class="c"><h2>Vendor-wise summary</h2><div class="s" id="ven"></div></div>
     <div class="c"><h2>Process-wise data (sheet jaisa)</h2><div class="f" id="stages" style="margin-bottom:8px"></div><input id="q" placeholder="Vendor ya slug search karo" style="margin-bottom:8px"><div class="s" id="det"></div></div>
+    </div>
   </div>
 </main>
 <footer>Developed by jaipal</footer>
@@ -157,15 +172,85 @@ function table(heads, rows, foot, textCols = 1) {
   return `<table><thead>${tr(heads, "th")}</thead><tbody>${rows.map(r => tr(r, "td")).join("")}</tbody>${foot ? `<tfoot>${tr(foot, "td")}</tfoot>` : ""}</table>`;
 }
 
-function chart(id, labels, sets, stacked) {
-  if (!window.Chart) return;
-  charts[id]?.destroy();
+// Har chart ka apna button. types = us chart ke liye kaunse style milenge
+const CHARTS = [
+  { name: "Production", title: "Date-wise production (kg)", types: ["bar","line"] },
+  { name: "Rejection", title: "Date-wise rejection (kg)", types: ["bar","line"] },
+  { name: "Rejection %", title: "Date-wise rejection % (total rejection / extrusion kg)", types: ["line","bar"] },
+  { name: "Rejection share", title: "Process-wise rejection ka hissa (kg)", types: ["doughnut","pie","bar"] },
+  { name: "Vendor production", title: "Vendor-wise production (kg)", types: ["bar","line"] },
+  { name: "Vendor rejection %", title: "Vendor-wise rejection %", types: ["bar","line"] },
+  { name: "Monthly trend", title: "Month-wise production aur rejection (kg)", types: ["bar","line"], note: "Is chart me sheet ke saare mahine aate hain, date filter lagu nahi hota." }
+];
+const TYPE_NAME = { bar: "Bar", line: "Line", doughnut: "Donut", pie: "Pie" };
+const REJ = [["Extrusion","er","#c23a3a"],["Necking","nr","#e69138"],["Testing","ts","#8e7cc3"],["Packing","pr","#45818e"]];
+let view = "data", kind = 0;
+const picked = CHARTS.map(c => c.types[0]);
+const rejPct = t => t.ea ? +(rejAll(t) / t.ea * 100).toFixed(2) : 0;
+const dayName = d => d.slice(8) + "/" + d.slice(5, 7);
+const monthName = m => new Date(m + "-01T00:00").toLocaleString("en-IN", { month: "short", year: "numeric" });
+// [label, total] ki list, key (din / vendor / mahina) ke hisab se
+const sums = (rows, key) => Object.entries(group(rows, key)).map(([k, r]) => [k, total(r)]);
+
+function drawChart() {
+  if (view !== "charts") return;
+  const c = CHARTS[kind], type = picked[kind], rows = shown;
+  document.querySelectorAll("#kinds button").forEach((b, i) => b.classList.toggle("on", i === kind));
+  $("types").innerHTML = c.types.map(t => `<button data-type="${t}" class="${t === type ? "on" : ""}">${TYPE_NAME[t]}</button>`).join("");
+  $("ctitle").textContent = c.title;
+
+  let labels = [], sets = [], stacked = false, side = false;
+  const set = (label, data, color) => ({ label, data, backgroundColor: color, borderColor: color });
+  const cols = (list, k) => list.map(x => x[1][k]);
+  if (c.name === "Production" || c.name === "Rejection" || c.name === "Rejection %") {
+    const days = sums(rows, "d");
+    labels = days.map(x => dayName(x[0]));
+    if (c.name === "Production") sets = [set("Extrusion", cols(days, "ea"), "#3c78d8"), set("Packing", cols(days, "pa"), "#6aa84f")];
+    else if (c.name === "Rejection") { sets = REJ.map(([n, k, col]) => set(n, cols(days, k), col)); stacked = type === "bar"; }
+    else sets = [set("Rejection %", days.map(x => rejPct(x[1])), "#c23a3a")];
+  } else if (c.name === "Rejection share") {
+    const t = total(rows);
+    labels = REJ.map(x => x[0]);
+    const colors = REJ.map(x => x[2]);
+    sets = [{ label: "Rejection kg", data: REJ.map(x => +t[x[1]].toFixed(1)), backgroundColor: colors, borderColor: colors }];
+  } else if (c.name === "Vendor production") {
+    const v = sums(rows, "v").sort((a, b) => b[1].ea - a[1].ea);
+    labels = v.map(x => x[0]); side = type === "bar";
+    sets = [set("Extrusion", cols(v, "ea"), "#3c78d8"), set("Packing", cols(v, "pa"), "#6aa84f")];
+  } else if (c.name === "Vendor rejection %") {
+    const v = sums(rows, "v").sort((a, b) => rejPct(b[1]) - rejPct(a[1]));
+    labels = v.map(x => x[0]); side = type === "bar";
+    sets = [set("Rejection %", v.map(x => rejPct(x[1])), "#c23a3a")];
+  } else {
+    const m = sums(cache[plot].map(r => ({ ...r, m: r.d.slice(0, 7) })), "m").sort((a, b) => a[0].localeCompare(b[0]));
+    labels = m.map(x => monthName(x[0]));
+    sets = [set("Extrusion", cols(m, "ea"), "#3c78d8"), set("Packing", cols(m, "pa"), "#6aa84f"), set("Total rejection", m.map(x => rejAll(x[1])), "#c23a3a")];
+  }
+  $("cnote").textContent = labels.length ? c.note || "" : "Is date range me koi data nahi hai.";
+  // vendor zyada hon to chart lamba, taaki naam padhe ja sakein
+  $("cbox").style.height = side ? Math.max(420, labels.length * 34) + "px" : "420px";
+
+  if (!window.Chart) { $("cnote").textContent = "Chart library load nahi hui. Internet check karke page reload karein."; return; }
+  charts.c1?.destroy();
   const color = getComputedStyle(document.body).color;
-  charts[id] = new Chart($(id), {
-    type: "bar",
-    data: { labels, datasets: sets.map(([label, data, bg]) => ({ label, data, backgroundColor: bg })) },
-    options: { maintainAspectRatio: false, color, scales: { x: { stacked, ticks: { color } }, y: { stacked, ticks: { color } } } }
+  const round = type === "doughnut" || type === "pie";
+  charts.c1 = new Chart($("c1"), {
+    type,
+    data: { labels, datasets: sets },
+    options: {
+      maintainAspectRatio: false, color, indexAxis: side ? "y" : "x",
+      plugins: { legend: { labels: { color } } },
+      scales: round ? {} : { x: { stacked, beginAtZero: true, ticks: { color } }, y: { stacked, beginAtZero: true, ticks: { color } } }
+    }
   });
+}
+
+function setView(v) {
+  view = v;
+  $("v-data").hidden = v !== "data";
+  $("v-charts").hidden = v !== "charts";
+  document.querySelectorAll("button[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+  if (cache[plot]) drawChart();
 }
 
 function setMonth() {
@@ -198,16 +283,12 @@ function render() {
     ["Slug in plant", t.sp, "", "lg"]
   ].map(card).join("");
 
-  const days = Object.entries(group(rows, "d")).map(([d, r]) => [d.slice(8) + "/" + d.slice(5, 7), total(r)]);
-  const labels = days.map(x => x[0]), col = k => days.map(x => x[1][k]);
-  chart("c1", labels, [["Extrusion", col("ea"), "#3c78d8"], ["Packing", col("pa"), "#6aa84f"]], false);
-  chart("c2", labels, [["Extrusion", col("er"), "#c23a3a"], ["Necking", col("nr"), "#e69138"], ["Testing", col("ts"), "#8e7cc3"], ["Packing", col("pr"), "#45818e"]], true);
-
   const line = (name, x) => [name, fmt(x.ea), fmt(x.er), fmt(x.nr), fmt(x.ts), fmt(x.pa), fmt(x.pr), fmt(x.ns), pct(rejAll(x), x.ea)];
   const heads = ["Vendor","Extrusion kg","Ext. rej","Neck rej","Test scrap","Packing kg","Pack rej","NS kg","Rej %"];
   $("ven").innerHTML = table(heads, Object.entries(group(rows, "v")).map(([v, r]) => line(v, total(r))), line("Total", t));
   shown = rows;
   detail();
+  drawChart();
 }
 
 // Har process ke columns "SLUG A" se "SLUG G" header ke beech hote hain
@@ -255,6 +336,10 @@ $("c4").onchange = e => { c4[plot] = +e.target.value || 0; if (cache[plot]) rend
 $("stages").innerHTML = STAGES.map(n => `<button>${n}</button>`).join("");
 document.querySelectorAll("#stages button").forEach((b, i) => b.onclick = () => { stage = i; detail(); });
 $("q").oninput = detail;
+$("kinds").innerHTML = CHARTS.map(c => `<button>${c.name}</button>`).join("");
+document.querySelectorAll("#kinds button").forEach((b, i) => b.onclick = () => { kind = i; drawChart(); });
+$("types").onclick = e => { const t = e.target.dataset.type; if (t) { picked[kind] = t; drawChart(); } };
+document.querySelectorAll("button[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
 $("reload").onclick = () => { delete cache[plot]; show(); };
 show();
 </script>
