@@ -74,7 +74,7 @@ footer{max-width:1280px;margin:24px auto 0;color:var(--mu);font-size:12px}
     </div>
     <div id="v-data">
     <div class="c"><h2>Vendor-wise summary</h2><div class="s" id="ven"></div></div>
-    <div class="c"><h2>Process-wise data (sheet jaisa)</h2><div class="f" id="stages" style="margin-bottom:8px"></div><input id="q" placeholder="Vendor ya slug search karo" style="margin-bottom:8px"><div class="s" id="det"></div></div>
+    <div class="c"><h2>Process-wise data (sheet jaisa)</h2><div class="f" id="stages" style="margin-bottom:8px"></div><input id="q" placeholder="Vendor ya slug search karo" style="margin-bottom:8px"><div class="f" id="periods" style="margin-bottom:8px"><button data-per="week" class="on">Weekly score</button><button data-per="month">Monthly score</button></div><div class="s" id="score" style="margin-bottom:14px"></div><p id="xnote" style="color:var(--mu);margin:0 0 8px"></p><div class="s" id="det"></div></div>
     </div>
   </div>
 </main>
@@ -302,25 +302,66 @@ function ownStage(name) {
   return m ? ["ext","nec","thr","tes","was","pac"].indexOf(m[1]) + 1 : -1;
 }
 
+// Sheet ke CK se CQ column: heading me jis process ka naam ho, table me usi ke aakhir me aate hain
+const EXTRA = [88, 89, 90, 91, 92, 93, 94]; // CK=88 ... CQ=94 (A=0)
+const EXTRA_COL = ["CK","CL","CM","CN","CO","CP","CQ"];
+const EXTRA_NAME = [/rumb|\brum\b/, /extr|\bext\b/, /neck|\bnec\b/, /thread|\bthr\b/, /test|\btes\b/, /wash/, /pack|\bpac\b/];
+const extraStage = name => EXTRA_NAME.findIndex(re => re.test(name));
+
 // Har process ke columns "SLUG A" se "SLUG G" header ke beech hote hain
 function detail() {
   const h = heads[plot].map(norm);
-  const starts = h.map((x, i) => /slug [a-g](?![a-z])/.test(x) ? i : -1).filter(i => i >= 0);
+  const starts = h.map((x, i) => !EXTRA.includes(i) && /slug [a-g](?![a-z])/.test(x) ? i : -1).filter(i => i >= 0);
   const from = starts[stage], after = h.findIndex((x, i) => i > from && x.includes("aluminium can"));
   const to = starts[stage + 1] ?? (after > 0 ? after : h.length);
   const vi = h.indexOf("vendor");
   const hide = HIDE[STAGES[stage]];
-  const cols = [
+  let cols = [
     // is process wala "... 136 / 182" column, sheet me chahe pichhle process ke paas ho
     ...h.map((x, i) => ownStage(x) === stage ? i : -1).filter(i => i >= 0),
     ...[...Array(to - from).keys()].map(i => from + i).filter(i => h[i] && i !== vi && ownStage(h[i]) < 0 && !h[i].includes("extrusion / planned") && !hide?.test(h[i]))
   ];
+  // CK-CQ pehle beech me se hatao, phir apne process ke sabse aakhir me jodo
+  cols = [...cols.filter(i => !EXTRA.includes(i)), ...EXTRA.filter(i => h[i] && extraStage(h[i]) === stage)];
+  const lost = EXTRA.map((i, n) => h[i] && extraStage(h[i]) < 0 ? `${EXTRA_COL[n]} "${heads[plot][i]}"` : "").filter(Boolean);
+  $("xnote").textContent = lost.length ? "In column ki heading me process ka naam nahi mila, isliye table me nahi jode: " + lost.join(", ") : "";
   const q = norm($("q").value);
   const rows = shown.filter(r => norm(r.v + " " + r.s).includes(q));
   $("det").innerHTML = from === undefined ? "Is process ke columns sheet me nahi mile." :
     table(["Date", "Vendor", ...cols.map(i => heads[plot][i])],
       rows.map(r => [r.d.split("-").reverse().join("-"), r.v, ...cols.map(i => r.raw[i] || "")]), null, 2);
   document.querySelectorAll("#stages button").forEach((b, i) => b.classList.toggle("on", i === stage));
+  score(cols);
+}
+
+// Scoring: doer ka naam CK-CQ wale column se. Score = bhare hue khane / kul khane (us process ke)
+let period = "week";
+const weekStart = d => { const x = new Date(d + "T00:00Z"); x.setUTCDate(x.getUTCDate() - (x.getUTCDay() + 6) % 7); return x.toISOString().slice(0, 10); };
+const weekName = d => { const x = new Date(d + "T00:00Z"); x.setUTCDate(x.getUTCDate() + 6); return dayName(d) + " - " + dayName(x.toISOString().slice(0, 10)); };
+
+function score(cols) {
+  document.querySelectorAll("#periods button").forEach(b => b.classList.toggle("on", b.dataset.per === period));
+  const h = heads[plot];
+  const doerCols = cols.filter(i => EXTRA.includes(i));
+  const fill = cols.filter(i => !EXTRA.includes(i) && !/remark/i.test(h[i]));
+  if (!doerCols.length || !fill.length) { $("score").innerHTML = "Is process ka doer column CK-CQ me nahi mila, isliye score nahi ban sakta."; return; }
+  // weekly = upar chuni date range, monthly = sheet ke saare mahine
+  const rows = period === "week" ? shown : cache[plot];
+  const keyOf = r => period === "week" ? weekStart(r.d) : r.d.slice(0, 7);
+  const keys = [...new Set(rows.map(keyOf))].sort();
+  const doers = {};
+  rows.forEach(r => {
+    const name = doerCols.map(i => String(r.raw[i] || "").replace(/\s+/g, " ").trim()).find(Boolean) || "";
+    const d = doers[name.toLowerCase()] ||= { name: name || "Naam nahi likha", by: {}, all: [0, 0, 0] };
+    const done = fill.filter(i => String(r.raw[i] || "").trim()).length;
+    for (const a of [d.by[keyOf(r)] ||= [0, 0, 0], d.all]) { a[0] += done; a[1] += fill.length; a[2]++; }
+  });
+  const cell = a => a ? `${pct(a[0], a[1])} (${a[2]})` : "-";
+  const list = Object.entries(doers).sort(([a, x], [b, y]) => !a - !b || y.all[0] / y.all[1] - x.all[0] / x.all[1]);
+  // bina naam wali entry ka score nahi, sirf ginti
+  const body = list.map(([k, d]) => [d.name, ...keys.map(p => k ? cell(d.by[p]) : d.by[p]?.[2] ?? "-"), k ? cell(d.all) : d.all[2]]);
+  $("score").innerHTML = `<p style="margin:0 0 6px"><b>${STAGES[stage]} scoring</b> : score % (entries)</p>` +
+    table(["Doer", ...keys.map(k => period === "week" ? weekName(k) : monthName(k)), "Total"], body);
 }
 
 async function show() {
@@ -352,6 +393,7 @@ $("c4").onchange = e => { c4[plot] = +e.target.value || 0; if (cache[plot]) rend
 $("stages").innerHTML = STAGES.map(n => `<button>${n}</button>`).join("");
 document.querySelectorAll("#stages button").forEach((b, i) => b.onclick = () => { stage = i; detail(); });
 $("q").oninput = detail;
+document.querySelectorAll("#periods button").forEach(b => b.onclick = () => { period = b.dataset.per; detail(); });
 $("kinds").innerHTML = CHARTS.map(c => `<button>${c.name}</button>`).join("");
 document.querySelectorAll("#kinds button").forEach((b, i) => b.onclick = () => { kind = i; drawChart(); });
 $("types").onclick = e => { const t = e.target.dataset.type; if (t) { picked[kind] = t; drawChart(); } };
