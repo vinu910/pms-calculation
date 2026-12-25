@@ -168,7 +168,7 @@ const scrapForMonth = t => t.ea - (t.pa + t.fw + t.wn + c4[plot] + t.ns);
 const rejAll = t => t.er + t.nr + t.ts + t.pr;
 
 function table(heads, rows, foot, textCols = 1) {
-  const tr = (r, tag) => "<tr>" + r.map((x, i) => `<${tag}${i < textCols ? ' class="l"' : ""}>${esc(x)}</${tag}>`).join("") + "</tr>";
+  const tr = (r, tag) => "<tr>" + r.map((x, i) => `<${tag}${i < textCols ? ' class="l"' : ""}>${x?.html ?? esc(x)}</${tag}>`).join("") + "</tr>";
   return `<table><thead>${tr(heads, "th")}</thead><tbody>${rows.map(r => tr(r, "td")).join("")}</tbody>${foot ? `<tfoot>${tr(foot, "td")}</tfoot>` : ""}</table>`;
 }
 
@@ -302,28 +302,29 @@ function ownStage(name) {
   return m ? ["ext","nec","thr","tes","was","pac"].indexOf(m[1]) + 1 : -1;
 }
 
-// Sheet ke CK se CQ column: heading me jis process ka naam ho, table me usi ke aakhir me aate hain
-const EXTRA = [88, 89, 90, 91, 92, 93, 94]; // CK=88 ... CQ=94 (A=0)
-const EXTRA_COL = ["CK","CL","CM","CN","CO","CP","CQ"];
+// Doer columns: CM se CS, aur jis bhi heading me "DOER" ho. Heading me jis process ka naam ho, table me usi ke aakhir me
+const isExtra = (name, i) => (i >= 90 && i <= 96) || /\bdoer/.test(name); // CM=90 ... CS=96 (A=0)
+const colLetter = i => (i >= 26 ? colLetter(Math.floor(i / 26) - 1) : "") + String.fromCharCode(65 + i % 26);
 const EXTRA_NAME = [/rumb|\brum\b/, /extr|\bext\b/, /neck|\bnec\b/, /thread|\bthr\b/, /test|\btes\b/, /wash/, /pack|\bpac\b/];
 const extraStage = name => EXTRA_NAME.findIndex(re => re.test(name));
 
 // Har process ke columns "SLUG A" se "SLUG G" header ke beech hote hain
 function detail() {
   const h = heads[plot].map(norm);
-  const starts = h.map((x, i) => !EXTRA.includes(i) && /slug [a-g](?![a-z])/.test(x) ? i : -1).filter(i => i >= 0);
+  const starts = h.map((x, i) => !isExtra(x, i) && /slug [a-g](?![a-z])/.test(x) ? i : -1).filter(i => i >= 0);
   const from = starts[stage], after = h.findIndex((x, i) => i > from && x.includes("aluminium can"));
   const to = starts[stage + 1] ?? (after > 0 ? after : h.length);
   const vi = h.indexOf("vendor");
   const hide = HIDE[STAGES[stage]];
+  const EXTRA = h.map((x, i) => isExtra(x, i) ? i : -1).filter(i => i >= 0);
   let cols = [
     // is process wala "... 136 / 182" column, sheet me chahe pichhle process ke paas ho
     ...h.map((x, i) => ownStage(x) === stage ? i : -1).filter(i => i >= 0),
     ...[...Array(to - from).keys()].map(i => from + i).filter(i => h[i] && i !== vi && ownStage(h[i]) < 0 && !h[i].includes("extrusion / planned") && !hide?.test(h[i]))
   ];
-  // CK-CQ pehle beech me se hatao, phir apne process ke sabse aakhir me jodo
+  // CM-CS pehle beech me se hatao, phir apne process ke sabse aakhir me jodo
   cols = [...cols.filter(i => !EXTRA.includes(i)), ...EXTRA.filter(i => h[i] && extraStage(h[i]) === stage)];
-  const lost = EXTRA.map((i, n) => h[i] && extraStage(h[i]) < 0 ? `${EXTRA_COL[n]} "${heads[plot][i]}"` : "").filter(Boolean);
+  const lost = EXTRA.map(i => h[i] && extraStage(h[i]) < 0 ? `${colLetter(i)} "${heads[plot][i]}"` : "").filter(Boolean);
   $("xnote").textContent = lost.length ? "In column ki heading me process ka naam nahi mila, isliye table me nahi jode: " + lost.join(", ") : "";
   const q = norm($("q").value);
   const rows = shown.filter(r => norm(r.v + " " + r.s).includes(q));
@@ -334,7 +335,13 @@ function detail() {
   score(cols);
 }
 
-// Scoring: doer ka naam CK-CQ wale column se. Score = bhare hue khane / kul khane (us process ke)
+// Scoring: doer ka naam CM-CS wale column se. Score = actual / planning
+// [planning column, actual column], STAGES ke order me
+const PLAN = {
+  "136": [["G","H"],["R","S"],["AE","AF"],["AQ","AR"],["AY","AZ"],["BI","BJ"],["BQ","BR"]],
+  "182": [["G","H"],["R","S"],["AE","AF"],["AQ","AR"],["BG","BH"],["AZ","BA"],["BQ","BR"]]
+};
+const colIndex = c => [...c].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
 let period = "week";
 const weekStart = d => { const x = new Date(d + "T00:00Z"); x.setUTCDate(x.getUTCDate() - (x.getUTCDay() + 6) % 7); return x.toISOString().slice(0, 10); };
 const weekName = d => { const x = new Date(d + "T00:00Z"); x.setUTCDate(x.getUTCDate() + 6); return dayName(d) + " - " + dayName(x.toISOString().slice(0, 10)); };
@@ -342,26 +349,41 @@ const weekName = d => { const x = new Date(d + "T00:00Z"); x.setUTCDate(x.getUTC
 function score(cols) {
   document.querySelectorAll("#periods button").forEach(b => b.classList.toggle("on", b.dataset.per === period));
   const h = heads[plot];
-  const doerCols = cols.filter(i => EXTRA.includes(i));
-  const fill = cols.filter(i => !EXTRA.includes(i) && !/remark/i.test(h[i]));
-  if (!doerCols.length || !fill.length) { $("score").innerHTML = "Is process ka doer column CK-CQ me nahi mila, isliye score nahi ban sakta."; return; }
-  // weekly = upar chuni date range, monthly = sheet ke saare mahine
-  const rows = period === "week" ? shown : cache[plot];
+  const doerCols = cols.filter(i => isExtra(norm(h[i]), i));
+  const [pc, ac] = PLAN[plot][stage], pi = colIndex(pc), ai = colIndex(ac);
+  // hafta mahine ke beech me kate to bhi poora Monday-Sunday gina jata hai
+  const from = weekStart($("d1").value), to = weekStart($("d2").value);
+  const inRange = r => period !== "week" || (weekStart(r.d) >= from && weekStart(r.d) <= to);
+  // Last week = aaj se pichhla Monday-Sunday, date filter kuch bhi ho
+  const n = new Date(), iso = back => new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate() - back)).toISOString().slice(0, 10);
+  const last = weekStart(iso(7)), today = iso(0);
+  const isLast = r => period === "week" && weekStart(r.d) === last;
+  // sirf aaj tak ki entry jisme planning likhi hai
+  const rows = cache[plot].filter(r => (inRange(r) || isLast(r)) && r.d <= today && num(r.raw[pi]) > 0);
   const keyOf = r => period === "week" ? weekStart(r.d) : r.d.slice(0, 7);
-  const keys = [...new Set(rows.map(keyOf))].sort();
+  const extra = period === "week" ? [last] : [];
+  const keys = [...new Set(rows.filter(inRange).map(keyOf))].filter(k => !extra.includes(k)).sort();
   const doers = {};
+  const doerName = r => doerCols.map(i => String(r.raw[i] || "").replace(/\s+/g, " ").trim()).find(Boolean) || "";
+  // sheet me jaha bhi naam dala hai wo list me aaye, chahe us row me planning na ho
+  const named = cache[plot].filter(r => doerName(r));
+  named.forEach(r => { const name = doerName(r); doers[name.toLowerCase()] ||= { name, by: {}, all: [0, 0] }; });
   rows.forEach(r => {
-    const name = doerCols.map(i => String(r.raw[i] || "").replace(/\s+/g, " ").trim()).find(Boolean) || "";
-    const d = doers[name.toLowerCase()] ||= { name: name || "Naam nahi likha", by: {}, all: [0, 0, 0] };
-    const done = fill.filter(i => String(r.raw[i] || "").trim()).length;
-    for (const a of [d.by[keyOf(r)] ||= [0, 0, 0], d.all]) { a[0] += done; a[1] += fill.length; a[2]++; }
+    const name = doerName(r);
+    const d = doers[name.toLowerCase()] ||= { name: name || "Naam nahi likha", by: {}, all: [0, 0] };
+    for (const a of [d.by[keyOf(r)] ||= [0, 0], ...(inRange(r) ? [d.all] : [])]) { a[0] += num(r.raw[ai]); a[1] += num(r.raw[pi]); }
   });
-  const cell = a => a ? `${pct(a[0], a[1])} (${a[2]})` : "-";
-  const list = Object.entries(doers).sort(([a, x], [b, y]) => !a - !b || y.all[0] / y.all[1] - x.all[0] / x.all[1]);
-  // bina naam wali entry ka score nahi, sirf ginti
-  const body = list.map(([k, d]) => [d.name, ...keys.map(p => k ? cell(d.by[p]) : d.by[p]?.[2] ?? "-"), k ? cell(d.all) : d.all[2]]);
-  $("score").innerHTML = `<p style="margin:0 0 6px"><b>${STAGES[stage]} scoring</b> : score % (entries)</p>` +
-    table(["Doer", ...keys.map(k => period === "week" ? weekName(k) : monthName(k)), "Total"], body);
+  // 90% se upar Achhi, 70-90 Theek, 70 se kam Kharab
+  const cell = a => {
+    if (!a || !a[1]) return "-";
+    const p = a[0] / a[1] * 100, [word, color] = p >= 90 ? ["Achhi", "#2e7d32"] : p >= 70 ? ["Theek", "#b26a00"] : ["Kharab", "#c62828"];
+    return { html: `<b style="color:${color}">${p.toFixed(1)}% ${word}</b><br><small>${fmt(a[0])} actual / ${fmt(a[1])} plan</small>` };
+  };
+  const list = Object.entries(doers).sort(([a, x], [b, y]) => !a - !b || (y.all[0] / y.all[1] || 0) - (x.all[0] / x.all[1] || 0));
+  const body = list.map(([, d]) => [d.name, ...[...extra, ...keys].map(k => cell(d.by[k])), cell(d.all)]);
+  const label = (i, c) => `${c} "${esc(h[i] || "heading khali")}"`;
+  $("score").innerHTML = `<p style="margin:0 0 6px"><b>${STAGES[stage]} scoring</b> : score % (actual / planning)<br><b style="color:#2e7d32">90% ya zyada = Achhi</b> · <b style="color:#b26a00">70-90% = Theek</b> · <b style="color:#c62828">70% se kam = Kharab</b><br>Doer column: ${doerCols.map(i => esc(h[i])).join(", ") || "-"} | naam wali rows: ${named.length}<br>Planning: ${label(pi, pc)} | Actual: ${label(ai, ac)}${doerCols.length ? "" : "<br>Is process ka doer column CM-CS me nahi mila."}</p>` +
+    (body.length ? table(["Doer", ...extra.map(k => "Last week (" + weekName(k) + ")"), ...keys.map(k => period === "week" ? weekName(k) : monthName(k)), "Total"], body) : "Is range me planning wali koi entry nahi hai.");
 }
 
 async function show() {
